@@ -12,6 +12,8 @@ behind it.
 > (`llm-client` 0.8.0, "SDK for using LLM"). `pip install llm-client` installs
 > that one, not this one. Install from git, as below.
 
+Made by [Lorenzo Scaturchio](https://lscaturchio.xyz).
+
 ## Install
 
 ```bash
