@@ -9,7 +9,7 @@ The single public entry point. Resolves a **Provider**, wraps it with retry and 
 _Avoid_: wrapper, SDK
 
 **Provider**:
-One vendor adapter, subclass of `Provider`. Translates the request shape and the error shape for one vendor and does nothing else; retry, caching and env resolution belong to **LLMClient**.
+One vendor adapter, subclass of `Provider`. Translates the request shape and the error shape for one vendor and does nothing else; retry, caching and provider and model selection belong to **LLMClient**.
 _Avoid_: backend (except `LLMClient.backend`, the accessor that returns the adapter), vendor class
 
 **Provider name**:
