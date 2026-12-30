@@ -1,150 +1,182 @@
 # llm-client
 
-One small interface over OpenAI, Anthropic, Gemini, Ollama and the
-OpenAI-compatible endpoints (Groq, Mistral, Together), with retry, an optional
-TTL cache, and one exception hierarchy for all of them.
-
-You get `LLMClient.complete()`. Everything vendor-shaped — SDK imports, request
-shapes, token-usage field names, which HTTP codes are worth retrying — stays
-behind it.
-
-> **Not the `llm-client` on PyPI.** The name is taken by an unrelated package
-> (`llm-client` 0.8.0, "SDK for using LLM"). `pip install llm-client` installs
-> that one, not this one. Install from git, as below.
-
-Made by [Lorenzo Scaturchio](https://lscaturchio.xyz).
-
-## Install
-
-```bash
-pip install "llm-client[all] @ git+https://github.com/gr8monk3ys/llm-client@v0.1.2"
-```
-
-Provider SDKs are optional extras — take only what you use:
-`[openai]` (also covers groq, mistral and together), `[anthropic]`, `[gemini]`,
-or `[all]`. Ollama and the mock provider need no SDK at all. Importing a
-provider without its SDK raises `LLMConfigurationError` naming the extra.
-
-## Usage
+One `complete()` for OpenAI, Anthropic, Gemini, Groq, Mistral, Together and
+Ollama. Retry, an optional cache and a single family of exceptions come with it.
 
 ```python
 from llm_client import LLMClient
 
-client = LLMClient("anthropic", "claude-sonnet-5", cache=True)
-
+client = LLMClient("anthropic", "claude-sonnet-5")
 result = client.complete("Name three prime numbers.", system="Answer tersely.")
-print(result.text)  # "2, 3, 5"
-print(result.usage.total_tokens)  # 34
-print(result.provider, result.model)  # anthropic claude-sonnet-5
 
+result.text                  # the answer, a str
+result.usage.total_tokens    # an int, or None if the vendor did not say
+result.raw                   # the untouched SDK response
+```
+
+Change the provider and the model, and the rest of your code stays put. SDK imports, request shapes,
+token field names and the HTTP codes worth retrying all stay behind the call.
+
+It works offline too, for tests:
+
+```python
+>>> LLMClient("mock").complete("hi").text
+'Mock response for prompt (2 characters)'
+```
+
+## Install
+
+```bash
+pip install "llm-client[anthropic] @ git+https://github.com/gr8monk3ys/llm-client@v0.1.2"
+```
+
+Python 3.11 or newer. Take only the extras you use: `[openai]` (also covers Groq,
+Mistral and Together), `[anthropic]`, `[gemini]` or `[all]`. Ollama and the mock
+need none.
+
+> [!WARNING]
+> `pip install llm-client` installs an unrelated package that owns the name on
+> PyPI. Install from git, as above.
+
+## What it retries
+
+Only failures known to be transient. A bad key fails the same way every time, and
+retrying a `KeyError` four times turns one clear failure into a slow one. An
+exception with no HTTP status is a bug, here or in an SDK, so it is raised at
+once.
+
+| Exception | Raised for | Retried |
+|---|---|---|
+| `LLMRateLimitError` | 429 | yes |
+| `LLMServerError` | 5xx, including Anthropic's 529 | yes |
+| `LLMTimeoutError` | the request timed out | yes |
+| `LLMConnectionError` | the provider could not be reached | yes |
+| `LLMClientError` | 400, 401, 403, 404, 405, 422, and an Anthropic refusal | no |
+| `LLMConfigurationError` | unknown provider, missing key, missing SDK | no |
+
+All of them subclass `LLMError`, so you never import a vendor SDK to catch
+something. Anything else arrives as a plain `LLMProviderError` and is retried only
+if it carries a 5xx. A refusal is worth a note: Anthropic returns it as a 200 with no
+usable text. Here it raises.
+
+Backoff is exponential with jitter, three retries by default. The OpenAI
+and Anthropic SDKs are built with their own retries off, so the two policies
+cannot multiply.
+
+## Providers
+
+| `provider` | Extra | API key | Default model |
+|---|---|---|---|
+| `openai` | `[openai]` | `OPENAI_API_KEY` | `gpt-4o` |
+| `anthropic` | `[anthropic]` | `ANTHROPIC_API_KEY` | `claude-sonnet-5` |
+| `gemini` | `[gemini]` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `gemini-1.5-pro` |
+| `groq` | `[openai]` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| `mistral` | `[openai]` | `MISTRAL_API_KEY` | `mistral-large-latest` |
+| `together` | `[openai]` | `TOGETHER_API_KEY` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` |
+| `ollama` | none | none | `llama3.2` |
+| `mock` | none | none | `mock-model` |
+
+Pass a model. Apart from Anthropic's, the defaults came with the projects this
+was extracted from and may be behind the vendor's current line.
+
+`LLMClient()` with no arguments reads the environment, so a deployment can change
+model without a code change. The provider comes from `LLM_PROVIDER`, else
+`openai`. The model comes from `<PROVIDER>_MODEL`, then `LLM_MODEL`, then the
+default.
+
+## More of the interface
+
+```python
 # A message list works wherever a bare prompt does.
-result = client.complete(
+client.complete(
     [{"role": "user", "content": "Give me a JSON object with one key, 'ok'."}],
     json_mode=True,
     max_tokens=64,
 )
 
-# Same call, async.
-result = await client.acomplete("Name three primes.")
+# The same call, async.
+await client.acomplete("Name three primes.")
+
+# A cache, off by default.
+LLMClient("anthropic", cache=True, cache_ttl=600)
 ```
 
-With no arguments, `LLMClient()` reads `LLM_PROVIDER` and `LLM_MODEL` from the
-environment, so a deployment can change model without a code change.
+<details>
+<summary>Cache</summary>
 
-## Providers
+In memory, with a TTL, one per client instance. Two clients never share entries.
+The key covers provider, model, messages, system prompt and every request
+parameter. `cache_ttl` defaults to one hour and `cache_maxsize` to 100.
 
-| `provider` | Extra | API key | Default model | Endpoint |
-|---|---|---|---|---|
-| `openai` | `[openai]` | `OPENAI_API_KEY` | `gpt-4o` | OpenAI |
-| `anthropic` | `[anthropic]` | `ANTHROPIC_API_KEY` | `claude-sonnet-5` | Anthropic Messages |
-| `gemini` (alias `google`) | `[gemini]` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `gemini-1.5-pro` | Google GenAI |
-| `groq` | `[openai]` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` | `api.groq.com/openai/v1` |
-| `mistral` | `[openai]` | `MISTRAL_API_KEY` | `mistral-large-latest` | `api.mistral.ai/v1` |
-| `together` | `[openai]` | `TOGETHER_API_KEY` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` | `api.together.xyz/v1` |
-| `ollama` | — | none | `llama3.2` | `OLLAMA_BASE_URL`, default `http://localhost:11434` |
-| `mock` | — | none | `mock-model` | none — deterministic, offline |
+A hit returns a `Completion` with empty `usage` and `raw=None`, because nothing
+was billed for it. `cache_stats()` and `clear_cache()` do what they say.
 
-Groq, Mistral and Together all speak the OpenAI chat-completions protocol, so
-they share one adapter and one dependency; `base_url` is the only difference.
+</details>
 
-For Anthropic, `claude-sonnet-5` is the default and `ANTHROPIC_MOST_CAPABLE_MODEL`
-(`claude-fable-5`) names the model to reach for when capability matters more
-than cost.
+<details>
+<summary>JSON mode</summary>
 
-**`temperature` on Anthropic depends on the model.** Sampling was removed from
-particular models, not from the Messages API. Opus 4.6, Sonnet 4.6, Sonnet 4.5,
-Haiku 4.5 and older still honour it, and this package forwards it (through
-`extra_body`, because the SDK dropped `temperature` from `messages.create()`'s
-signature when the newer models lost it). Fable 5, Mythos 5, Opus 5, Opus 4.8,
-Opus 4.7 and Sonnet 5 reject it with an HTTP 400, so it is dropped and a
-`UserWarning` is raised once per client. `anthropic_accepts_sampling(model)`
-answers the question directly, and `SAMPLING_REMOVED_PREFIXES` is the list.
-Every other provider takes `temperature` as normal. Every other provider's default is inherited from the projects this
-package was extracted from and may be behind that vendor's current line — set
-`LLM_MODEL` or pass `model=` rather than relying on it.
+`json_mode=True` asks for JSON natively where the provider can:
+`response_format` on the OpenAI-compatible ones, `response_mime_type` on Gemini,
+`format` on Ollama. Anthropic has no such flag, so an instruction is added to the
+system prompt. The result is not parsed or validated.
 
-### Configuration
+</details>
 
-Resolution order for the model: the `model=` argument, then `<PROVIDER>_MODEL`
-(e.g. `ANTHROPIC_MODEL`), then `LLM_MODEL`, then the provider's default. The
-provider-specific variable wins because it is the more specific statement of
-intent. The provider itself comes from `provider=` or `LLM_PROVIDER`, defaulting
-to `openai`.
+<details>
+<summary><code>temperature</code> on Anthropic</summary>
 
-## Retry
+Sampling was removed from particular models, not from the Messages API. Fable 5,
+Mythos 5, Opus 5, Opus 4.8, Opus 4.7 and Sonnet 5 reject `temperature` with an
+HTTP 400, so it is dropped and a `UserWarning` is raised once per client. Opus
+4.6, Sonnet 4.6, Sonnet 4.5, Haiku 4.5 and older still honour it, and it is
+forwarded through `extra_body`, because the SDK took it out of
+`messages.create()`.
 
-`max_retries` (default 3) retries with exponential backoff and jitter on rate
-limits, 5xx (529 included — Anthropic's "overloaded" is a back-off signal),
-timeouts and connection failures. Tune the curve with `retry_initial_delay`,
-`retry_max_delay` and `retry_exp_base`. Provider SDKs are constructed with
-their own retries disabled so the two policies cannot multiply.
+`anthropic_accepts_sampling(model)` answers the question directly, and
+`SAMPLING_REMOVED_PREFIXES` is the list. `ANTHROPIC_MOST_CAPABLE_MODEL`
+(`claude-fable-5`) names the model to use when capability matters more than cost.
+Every other provider takes `temperature` as normal.
 
-**Only known-transient failures are retried.** A 4xx is not: a bad key or a
-malformed request fails identically every time, and retrying one only spends
-the rate limit. Neither is anything unclassified — an exception carrying no
-HTTP status is a bug, here or in an SDK, and retrying a `KeyError` four times
-turns one clear failure into a slow one. `LLMProviderError` therefore defaults
-to `retryable=False`; something must be *known* to be transient to repeat.
+</details>
 
-Every failure arrives as one of these, whatever SDK raised it:
+<details>
+<summary>Endpoints and tuning</summary>
 
-| Exception | Raised for | Retried |
-|---|---|---|
-| `LLMConfigurationError` | unknown provider, missing key, missing SDK | — |
-| `LLMRateLimitError` | 429 | yes |
-| `LLMServerError` | 5xx | yes |
-| `LLMTimeoutError` | request timeout | yes |
-| `LLMConnectionError` | provider unreachable | yes |
-| `LLMClientError` | 4xx other than 429, and an Anthropic refusal | no |
+| Provider | Endpoint |
+|---|---|
+| `groq` | `https://api.groq.com/openai/v1` |
+| `mistral` | `https://api.mistral.ai/v1` |
+| `together` | `https://api.together.xyz/v1` |
+| `ollama` | `OLLAMA_BASE_URL`, default `http://localhost:11434` |
 
-All of them subclass `LLMError`; the retryable ones subclass `LLMProviderError`.
+Groq, Mistral and Together speak the OpenAI chat-completions protocol, so they
+share one adapter. `base_url=` overrides any of them.
 
-## Cache
+`timeout` defaults to 60 seconds. The Gemini adapter does not pass `timeout` or
+`base_url` on to its SDK. `max_retries`, `retry_initial_delay`,
+`retry_max_delay` and `retry_exp_base` shape the backoff.
 
-`cache=True` turns on a per-client in-memory TTL cache (`cache_ttl`, default one
-hour; `cache_maxsize`, default 100), keyed on provider, model, messages, system
-prompt and every request parameter. It is off by default, and it is per client
-instance — two clients never share entries. A cache hit returns a `Completion`
-with empty `usage` and `raw=None`, because nothing was billed for it.
+`google`, `claude` and `gpt` work as aliases for `gemini`, `anthropic` and
+`openai`.
 
-## JSON
+</details>
 
-`json_mode=True` asks for JSON natively where the provider supports it
-(`response_format` on the OpenAI-compatible providers, `response_mime_type` on
-Gemini, `format` on Ollama) and appends an instruction to the system prompt on
-Anthropic, which has no equivalent flag. It does not parse or validate the
-result — that is the caller's job.
+## What it leaves out
+
+Streaming, tool calls, images and embeddings. If you need one of those, use the
+vendor's SDK.
 
 ## Development
 
 ```bash
 uv sync --group dev
-uv run pytest
+make check
 ```
 
-The tests install fake SDK modules into `sys.modules`, so the whole suite runs
-with no provider installed and no network.
+The tests put fake SDK modules in `sys.modules`, so the suite runs with no
+provider installed and no network.
 
-## License
+## Licence
 
-MIT
+[MIT](LICENSE). Made by [Lorenzo Scaturchio](https://lscaturchio.xyz).
