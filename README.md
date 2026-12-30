@@ -9,9 +9,9 @@ from llm_client import LLMClient
 client = LLMClient("anthropic", "claude-sonnet-5")
 result = client.complete("Name three prime numbers.", system="Answer tersely.")
 
-result.text                  # the answer, a str
-result.usage.total_tokens    # an int, or None if the vendor did not say
-result.raw                   # the untouched SDK response
+result.text  # the answer, a str
+result.usage.total_tokens  # an int, or None if the vendor did not say
+result.raw  # the untouched SDK response
 ```
 
 Change the provider and the model, and the rest of your code stays put. SDK imports, request shapes,
